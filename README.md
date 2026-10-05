@@ -1,12 +1,25 @@
-# React + Vite
+# Mohammed Hamdhan, portfolio
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+The site is a 3D vector index of my resume. Every fact is a point, clustered by role or project.
+The search box ranks facts with BM25 in the browser and draws retrieval lines to the matching points.
+Scrolling flies the camera to the cluster for each section.
 
-Currently, two official plugins are available:
+## Run
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+```bash
+npm install
+npm run dev     # http://localhost:5173
+npm run build
+```
 
-## Expanding the ESLint configuration
+## Where things live
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+- `src/data/resume.js`: all content, plus the retrieval chunks and cluster positions. Edit this to update the site.
+- `src/lib/search.js`: the BM25 index (tokenizer, synonyms, scoring).
+- `src/lib/store.js`: shared state between the page and the WebGL scene (focus, results, pointer).
+- `src/scene/IndexScene.jsx`: React Three Fiber scene with custom point shaders, the camera rig, the career path and cluster labels.
+- `src/scene/Portrait.jsx`: the halftone particle portrait in About. Its dots come from `public/portrait.bin`, built by `scripts/make_portrait.py` (run it again if you change the photo).
+- `src/App.jsx`: page sections. Any element with `data-focus="<cluster>"` steers the camera while it's in view.
+- `src/index.css`: design tokens (light and dark) and all styles.
+
+The 3D layer is lazy-loaded and skipped when WebGL is unavailable. Motion respects `prefers-reduced-motion`.
