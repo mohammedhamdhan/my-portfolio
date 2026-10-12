@@ -904,6 +904,33 @@ main {
   height: 100%;
   display: block;
   touch-action: pan-y;
+  cursor: pointer;
+}
+.portrait-toggle {
+  position: absolute;
+  left: 0.9rem;
+  bottom: 0.9rem;
+  height: 2.4rem;
+  padding: 0 1rem;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 0.35);
+  background: rgb(13 16 23 / 0.62);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #f3f1ea;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 0.2s, transform 0.15s;
+}
+.portrait-toggle:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.portrait-toggle:active {
+  transform: translateY(1px) scale(0.98);
 }
 .about__text {
   padding: clamp(1.5rem, 3vw, 2.75rem);

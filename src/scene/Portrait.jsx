@@ -1,62 +1,130 @@
 import { useEffect, useRef } from 'react'
 import * as THREE from 'three'
-import { scene as shared, subscribe } from '../lib/store'
 
-// Halftone portrait built from public/portrait.bin (see scripts/make_portrait.py).
-// Assembles the first time About scrolls into view; dots near the cursor scatter.
+// About portrait, two faces stacked in one frame:
+// - "art": the painted illustration (public/me-illustration.jpg), quietly alive: lanterns
+//   flicker, stars twinkle, fireflies drift, a soft light passes over, hair stirs.
+// - "photo": the real photo (public/me-photo.webp, cropped from me.jpg to line up with it).
+// Switching crumbles the painting away with a glowing edge to reveal the photo beneath,
+// and paints it back over. With reduced motion the idle effects run slower and nothing sways.
 
-const vert = /* glsl */ `
-  attribute vec3 aStart;
-  attribute float aTone, aEdge, aRand;
-  uniform float uTime, uProgress, uCell, uPx, uDark, uMotion;
-  uniform vec3 uMouse;
-  varying float vEdge, vA;
+const ART_FULL = 1.15 // dissolve threshold at which the whole painting shows
+
+// ---------------------------------------------------------------- painted illustration
+const artVert = /* glsl */ `
+  varying vec2 vUv;
   void main() {
-    // light dots on a dark page follow lightness, or the portrait prints as a negative
-    float tone = mix(aTone, 0.08 + (1.0 - aTone) * 0.92, uDark);
-    vec3 p = position;
-    p.z = (p.z - 0.5) * 0.45;
-    // every dot waits a little (random + top to bottom) and lands exactly at uProgress = 1
-    float delay = aRand * 0.35 + (1.0 - position.y) * 0.15;
-    float t = clamp((uProgress - delay) / 0.35, 0.0, 1.0);
-    t = 1.0 - pow(1.0 - t, 3.0);
-    p = mix(aStart, p, t);
-    vec2 d = p.xy - uMouse.xy;
-    float f = exp(-dot(d, d) * 26.0) * uMotion;
-    p.xy += normalize(d + 1e-4) * f * 0.16;
-    p.z += f * 0.35;
-    vec4 mv = modelViewMatrix * vec4(p, 1.0);
-    // dot area tracks darkness, so the diameter tracks sqrt(tone)
-    gl_PointSize = max(sqrt(tone) * 1.18, 0.16) * uCell * uPx * (4.0 / -mv.z);
-    gl_Position = projectionMatrix * mv;
-    vEdge = aEdge;
-    vA = t;
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
 `
-const frag = /* glsl */ `
-  uniform vec3 uInk, uAccent;
-  varying float vEdge, vA;
+const artFrag = /* glsl */ `
+  uniform sampler2D uTex;
+  uniform float uTime, uReveal, uAnim, uFull;
+  uniform vec2 uPointer;
+  uniform vec3 uEdge;
+  varying vec2 vUv;
+
+  float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+  }
+
+  void main() {
+    vec2 uv = vUv;
+    // breathing: a very slow zoom about the chest, and a touch of parallax from the pointer
+    float breath = sin(uTime * 1.1) * 0.0035 * uFull;
+    uv = (uv - vec2(0.5, 0.15)) * (1.0 - breath) + vec2(0.5, 0.15);
+    uv = (uv - 0.5) * 0.985 + 0.5 + uPointer * 0.006;
+
+    // breeze: dark hair pixels in the top band ripple sideways
+    float lum0 = dot(texture2D(uTex, uv).rgb, vec3(0.299, 0.587, 0.114));
+    float hair = smoothstep(0.66, 0.78, uv.y) * (1.0 - smoothstep(0.16, 0.3, lum0));
+    uv.x += sin(uTime * 1.7 + uv.y * 34.0) * 0.0022 * hair * uFull;
+
+    vec3 col = texture2D(uTex, uv).rgb;
+    float lum = dot(col, vec3(0.299, 0.587, 0.114));
+
+    // lanterns and windows: bright warm areas glow and flicker
+    float warm = smoothstep(0.5, 0.82, lum) * smoothstep(0.08, 0.3, col.r - col.b);
+    float flick = noise(uv * 7.0 + vec2(0.0, uTime * 0.9 * uAnim)) - 0.45;
+    col += col * warm * flick * 0.45 * uAnim;
+
+    // stars: small bright points in the blue sky twinkle
+    float sky = smoothstep(0.05, 0.22, col.b - col.r) * smoothstep(0.6, 0.85, uv.y);
+    float star = smoothstep(0.45, 0.75, lum) * sky;
+    col += star * (0.5 + 0.5 * sin(uTime * 3.0 * uAnim + hash(floor(uv * 140.0)) * 30.0)) * 0.7;
+
+    // a soft warm light passes over every ~10 s
+    float s = uv.x * 0.6 + uv.y * 0.4;
+    float head = fract(uTime / 10.0) * 1.7 - 0.35;
+    col += vec3(1.0, 0.78, 0.5) * exp(-pow((s - head) / 0.13, 2.0)) * 0.07 * uAnim;
+
+    // dissolve: noise decides which parts go first; the boundary glows
+    float n = noise(vUv * 9.0) * 0.7 + noise(vUv * 33.0) * 0.3;
+    float edge = uReveal - n;
+    if (edge < 0.0) discard;
+    float band = 1.0 - smoothstep(0.0, 0.05, edge);
+    col = mix(col, uEdge * 1.4, band * step(uReveal, 1.08));
+    gl_FragColor = vec4(col, 1.0);
+  }
+`
+
+// ---------------------------------------------------------------- fireflies
+const flyVert = /* glsl */ `
+  attribute vec4 aSeed;
+  uniform float uTime, uAnim, uPR, uHalfW, uHalfH, uAmount;
+  varying float vA;
+  void main() {
+    float speed = 0.02 + aSeed.z * 0.035;
+    float y = fract(aSeed.y + uTime * speed * uAnim);
+    vec3 p = vec3(
+      (aSeed.x * 2.0 - 1.0) * uHalfW + sin(uTime * 0.6 * uAnim + aSeed.w * 6.28) * 0.05,
+      (y * 2.0 - 1.0) * uHalfH,
+      0.05);
+    // fade in at the bottom, out at the top, and pulse
+    float life = smoothstep(0.0, 0.15, y) * (1.0 - smoothstep(0.75, 1.0, y));
+    vA = life * (0.45 + 0.55 * sin(uTime * (1.5 + aSeed.w * 2.0) + aSeed.w * 20.0)) * uAmount;
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_PointSize = (8.0 + aSeed.z * 16.0) * uPR;
+    gl_Position = projectionMatrix * mv;
+  }
+`
+const flyFrag = /* glsl */ `
+  varying float vA;
   void main() {
     float d = length(gl_PointCoord - 0.5);
-    float a = smoothstep(0.5, 0.42, d);
-    if (a < 0.01) discard;
-    gl_FragColor = vec4(mix(uInk, uAccent, vEdge), a * vA);
-    #include <colorspace_fragment>
+    float glow = exp(-d * d * 28.0) + exp(-d * d * 220.0) * 0.8;
+    // alpha carries the glow, so it also reads right where the canvas is transparent
+    gl_FragColor = vec4(1.0, 0.78, 0.38, clamp(glow * max(vA, 0.0), 0.0, 1.0));
   }
 `
 
-function themeColors() {
-  const s = getComputedStyle(document.documentElement)
-  const paper = new THREE.Color(s.getPropertyValue('--paper').trim())
-  return {
-    ink: new THREE.Color(s.getPropertyValue('--ink').trim()),
-    accent: new THREE.Color(s.getPropertyValue('--accent').trim()),
-    dark: paper.r * 0.3 + paper.g * 0.59 + paper.b * 0.11 < 0.5 ? 1 : 0,
+// ---------------------------------------------------------------- real photo
+const photoFrag = /* glsl */ `
+  uniform sampler2D uTex;
+  uniform vec2 uPointer;
+  uniform float uZoom;
+  varying vec2 vUv;
+  void main() {
+    vec2 uv = (vUv - 0.5) * (0.985 - uZoom) + 0.5 + uPointer * 0.008;
+    gl_FragColor = vec4(texture2D(uTex, uv).rgb, 1.0);
   }
-}
+`
 
-export default function Portrait({ onReady }) {
+const easeInOut = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2)
+
+export default function Portrait({ showPhoto, onToggle, onReady }) {
   const ref = useRef(null)
+  const modeRef = useRef(showPhoto)
+  const toggleRef = useRef(onToggle)
+
+  useEffect(() => {
+    modeRef.current = showPhoto
+    toggleRef.current = onToggle
+  }, [showPhoto, onToggle])
 
   useEffect(() => {
     const canvas = ref.current
@@ -66,49 +134,64 @@ export default function Portrait({ onReady }) {
     try {
       renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true })
     } catch {
-      return // no WebGL: the photo underneath stays
+      return // no WebGL: the image underneath stays
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     const scene = new THREE.Scene()
     const camera = new THREE.PerspectiveCamera(30, 3 / 4, 0.1, 50)
-    // framed so the shoulders run off the bottom edge, like a cropped photo
-    camera.position.set(0, 0.07, 4.0)
-    const group = new THREE.Group()
-    scene.add(group)
+    camera.position.set(0, 0, 4.0)
+    const viewH = 2 * Math.tan((camera.fov * Math.PI) / 360) * camera.position.z
+    const quad = new THREE.PlaneGeometry(1, 1)
 
-    const uniforms = {
+    // ---- the real photo, underneath
+    const photoUniforms = { uTex: { value: null }, uPointer: { value: new THREE.Vector2() }, uZoom: { value: 0 } }
+    const photoMat = new THREE.ShaderMaterial({ vertexShader: artVert, fragmentShader: photoFrag, uniforms: photoUniforms })
+    const photo = new THREE.Mesh(quad, photoMat)
+    photo.visible = false
+    scene.add(photo)
+
+    // ---- the painting, on top
+    const anim = reduce ? 0.45 : 1
+    const artUniforms = {
+      uTex: { value: null },
       uTime: { value: 0 },
-      uProgress: { value: reduce ? 1 : 0 },
-      uCell: { value: 0.0136 },
-      uPx: { value: 1 },
-      uDark: { value: 0 },
-      uMotion: { value: reduce ? 0 : 1 },
-      uMouse: { value: new THREE.Vector3(9, 9, 0) },
-      uInk: { value: new THREE.Color() },
-      uAccent: { value: new THREE.Color() },
+      uReveal: { value: 0 },
+      uAnim: { value: anim },
+      uFull: { value: reduce ? 0 : 1 },
+      uPointer: { value: new THREE.Vector2() },
+      uEdge: { value: new THREE.Color(1.0, 0.72, 0.36) },
     }
-    const applyTheme = () => {
-      const c = themeColors()
-      uniforms.uInk.value.copy(c.ink)
-      uniforms.uAccent.value.copy(c.accent)
-      uniforms.uDark.value = c.dark
-    }
-    applyTheme()
-    let themeVersion = shared.themeVersion
-    const unsubscribe = subscribe(() => {
-      if (shared.themeVersion === themeVersion) return
-      themeVersion = shared.themeVersion
-      applyTheme()
-    })
+    const artMat = new THREE.ShaderMaterial({ vertexShader: artVert, fragmentShader: artFrag, uniforms: artUniforms })
+    const art = new THREE.Mesh(quad, artMat)
+    art.position.z = 0.001
+    art.visible = false
+    scene.add(art)
 
-    const material = new THREE.ShaderMaterial({
-      vertexShader: vert,
-      fragmentShader: frag,
-      uniforms,
+    // ---- fireflies over the painting
+    const FLIES = 34
+    const seeds = new Float32Array(FLIES * 4).map(() => Math.random())
+    const flyGeo = new THREE.BufferGeometry()
+    flyGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(FLIES * 3), 3))
+    flyGeo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 4))
+    const flyUniforms = {
+      uTime: { value: 0 },
+      uAnim: { value: anim },
+      uPR: { value: renderer.getPixelRatio() },
+      uHalfW: { value: 0.75 },
+      uHalfH: { value: viewH / 2 },
+      uAmount: { value: 0 },
+    }
+    const flyMat = new THREE.ShaderMaterial({
+      vertexShader: flyVert,
+      fragmentShader: flyFrag,
+      uniforms: flyUniforms,
       transparent: true,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
     })
-    const geometry = new THREE.BufferGeometry()
+    const flies = new THREE.Points(flyGeo, flyMat)
+    flies.frustumCulled = false
+    scene.add(flies)
 
     const resize = () => {
       const { width, height } = canvas.getBoundingClientRect()
@@ -116,119 +199,105 @@ export default function Portrait({ onReady }) {
       renderer.setSize(width, height, false)
       camera.aspect = width / height
       camera.updateProjectionMatrix()
-      // device pixels per world unit at the portrait plane
-      uniforms.uPx.value =
-        (height * renderer.getPixelRatio()) / (2 * Math.tan((camera.fov * Math.PI) / 360) * camera.position.z)
+      photo.scale.set(viewH * camera.aspect, viewH, 1)
+      art.scale.copy(photo.scale)
+      flyUniforms.uHalfW.value = (viewH * camera.aspect) / 2
     }
     const ro = new ResizeObserver(resize)
     ro.observe(canvas)
 
-    // pointer: turn slightly towards it, scatter dots beneath it
+    // ---- pointer: a little parallax on both images
     const pointer = new THREE.Vector2()
-    const target = new THREE.Vector3(9, 9, 0)
-    const ray = new THREE.Raycaster()
-    const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0)
     const onMove = (e) => {
       const r = canvas.getBoundingClientRect()
       pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1)
-      ray.setFromCamera(pointer, camera)
-      if (ray.ray.intersectPlane(plane, target)) group.worldToLocal(target)
     }
-    const onLeave = () => {
-      target.set(9, 9, 0)
-      pointer.set(0, 0)
-    }
+    const onLeave = () => pointer.set(0, 0)
+    const onClick = () => toggleRef.current?.()
     canvas.addEventListener('pointermove', onMove)
     canvas.addEventListener('pointerleave', onLeave)
+    canvas.addEventListener('pointercancel', onLeave)
+    canvas.addEventListener('click', onClick)
 
-    // render only while visible; start the assembly the first time it is seen
+    // ---- switching between the two faces
+    let loaded = 0 // both images have to load
+    let shown = null // the face currently on screen (or on its way)
+    let tAt = 0
+    let revealFrom = 0
+    const DUR = reduce ? 700 : 1500
+
     let visible = false
-    let started = reduce
-    let t0 = 0
-    const clock = new THREE.Clock()
-    const io = new IntersectionObserver(
-      ([e]) => {
-        visible = e.isIntersecting
-        if (visible && !started && geometry.attributes.position) {
-          started = true
-          t0 = performance.now()
-        }
-      },
-      { threshold: 0.35 },
-    )
+    const io = new IntersectionObserver(([e]) => (visible = e.isIntersecting), { threshold: 0.3 })
     io.observe(canvas)
 
+    const clock = new THREE.Clock()
     renderer.setAnimationLoop(() => {
-      if (!visible || !geometry.attributes.position) return
-      if (!started) {
-        started = true
-        t0 = performance.now()
+      if (!visible || loaded < 2) return
+      const now = performance.now()
+      const t = clock.getElapsedTime()
+      const want = modeRef.current ? 'photo' : 'art'
+      if (want !== shown) {
+        // the first time, the painting paints itself in over a blank frame
+        photo.visible = shown !== null
+        shown = want
+        tAt = now
+        revealFrom = artUniforms.uReveal.value
       }
-      uniforms.uTime.value = clock.getElapsedTime()
-      if (!reduce) uniforms.uProgress.value = Math.min((performance.now() - t0) / 2600, 1)
-      uniforms.uMouse.value.lerp(target, 0.15)
-      const k = reduce ? 1 : 0.06
-      group.rotation.y += (pointer.x * 0.35 - group.rotation.y) * k
-      group.rotation.x += (-pointer.y * 0.12 - group.rotation.x) * k
+      const k = easeInOut(Math.min((now - tAt) / DUR, 1))
+      const target = shown === 'photo' ? 0 : ART_FULL
+      artUniforms.uReveal.value = revealFrom + (target - revealFrom) * k
+      art.visible = artUniforms.uReveal.value > 0.001
+      if (shown === 'art' && k >= 1) photo.visible = false
+      const artAmt = Math.min(artUniforms.uReveal.value / ART_FULL, 1)
+      flyUniforms.uAmount.value = artAmt
+      flies.visible = artAmt > 0.01
+      // the photo settles from a slight zoom as it is uncovered
+      photoUniforms.uZoom.value = reduce ? 0 : artAmt * 0.03
+
+      artUniforms.uTime.value = t
+      flyUniforms.uTime.value = t
+      artUniforms.uPointer.value.lerp(pointer, 0.06)
+      photoUniforms.uPointer.value.copy(artUniforms.uPointer.value)
       renderer.render(scene, camera)
     })
 
-    Promise.all([fetch('/portrait.json').then((r) => r.json()), fetch('/portrait.bin').then((r) => r.arrayBuffer())])
-      .then(([meta, buf]) => {
-        if (disposed) return
-        const raw = new Uint16Array(buf)
-        const N = meta.count
-        const pos = new Float32Array(N * 3)
-        const start = new Float32Array(N * 3)
-        const tone = new Float32Array(N)
-        const edge = new Float32Array(N)
-        const rand = new Float32Array(N)
-        for (let i = 0; i < N; i++) {
-          const o = i * 5
-          pos[i * 3] = (raw[o] / 65535) * 2 - 1
-          pos[i * 3 + 1] = (raw[o + 1] / 65535) * 2 - 1
-          pos[i * 3 + 2] = raw[o + 2] / 65535
-          tone[i] = raw[o + 3] / 65535
-          edge[i] = raw[o + 4] / 65535
-          rand[i] = Math.random()
-          const u = Math.random() * 2 - 1
-          const th = Math.random() * Math.PI * 2
-          const s = Math.sqrt(1 - u * u)
-          const R = 3 + Math.random() * 4
-          start[i * 3] = Math.cos(th) * s * R
-          start[i * 3 + 1] = u * R
-          start[i * 3 + 2] = Math.sin(th) * s * R
-        }
-        uniforms.uCell.value = meta.cell
-        geometry.setAttribute('aStart', new THREE.BufferAttribute(start, 3))
-        geometry.setAttribute('aTone', new THREE.BufferAttribute(tone, 1))
-        geometry.setAttribute('aEdge', new THREE.BufferAttribute(edge, 1))
-        geometry.setAttribute('aRand', new THREE.BufferAttribute(rand, 1))
-        geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-        const points = new THREE.Points(geometry, material)
-        points.frustumCulled = false
-        group.add(points)
-        resize()
-        if (visible) {
-          started = true
-          t0 = performance.now()
-        }
-        onReady?.()
-      })
-      .catch(() => {
-        /* data missing: the photo underneath stays */
-      })
+    const loadTexture = (url, into) =>
+      new THREE.TextureLoader().load(
+        url,
+        (tex) => {
+          if (disposed) return tex.dispose()
+          tex.colorSpace = THREE.NoColorSpace // sample raw sRGB; the shaders write it straight out
+          tex.anisotropy = renderer.capabilities.getMaxAnisotropy()
+          into.uTex.value = tex
+          if (++loaded === 2) {
+            resize()
+            onReady?.()
+          }
+        },
+        undefined,
+        () => {
+          /* image missing: the plain image underneath stays */
+        },
+      )
+    loadTexture('/me-illustration.jpg', artUniforms)
+    loadTexture('/me-photo.webp', photoUniforms)
 
     return () => {
       disposed = true
       renderer.setAnimationLoop(null)
       io.disconnect()
       ro.disconnect()
-      unsubscribe()
       canvas.removeEventListener('pointermove', onMove)
       canvas.removeEventListener('pointerleave', onLeave)
-      geometry.dispose()
-      material.dispose()
+      canvas.removeEventListener('pointercancel', onLeave)
+      canvas.removeEventListener('click', onClick)
+      artUniforms.uTex.value?.dispose()
+      photoUniforms.uTex.value?.dispose()
+      quad.dispose()
+      artMat.dispose()
+      photoMat.dispose()
+      flyGeo.dispose()
+      flyMat.dispose()
       renderer.dispose()
     }
   }, [onReady])

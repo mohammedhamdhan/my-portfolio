@@ -642,19 +642,34 @@ function SkillGroup({ group, items }) {
 function About() {
   const [webgl] = useState(hasWebGL)
   const [ready, setReady] = useState(false)
+  const [showPhoto, setShowPhoto] = useState(false)
   const onReady = useCallback(() => setReady(true), [])
+  const toggle = useCallback(() => setShowPhoto((v) => !v), [])
   return (
     <section id="about" className="about" data-focus="nus" aria-labelledby="about-h">
-      {/* the photo stays underneath as the fallback and fades out once the dots are ready */}
+      {/* the plain image stays underneath as the fallback and fades out once WebGL is ready */}
       <figure className="about__photo" data-ready={ready} data-solid>
-        <img src="/me-portrait.webp" width="900" height="1172" alt="Mohammed Hamdhan in a black shirt, smiling" loading="lazy" />
+        <img
+          src={showPhoto ? '/me-photo.webp' : '/me-illustration.jpg'}
+          width="600"
+          height="800"
+          alt={
+            showPhoto
+              ? 'Photo of Mohammed Hamdhan in a black shirt, smiling'
+              : 'Painted illustration of Mohammed Hamdhan smiling, with glowing lanterns and a twilight sky behind him'
+          }
+          loading="lazy"
+        />
         {webgl && (
           <SceneBoundary>
             <Suspense fallback={null}>
-              <Portrait onReady={onReady} />
+              <Portrait showPhoto={showPhoto} onToggle={toggle} onReady={onReady} />
             </Suspense>
           </SceneBoundary>
         )}
+        <button type="button" className="portrait-toggle" aria-pressed={showPhoto} onClick={toggle}>
+          {showPhoto ? 'Show illustration' : 'Show photo'}
+        </button>
       </figure>
       <div className="about__text panel" data-solid>
         <h2 id="about-h" className="h2">

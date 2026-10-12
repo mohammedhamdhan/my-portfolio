@@ -18,7 +18,7 @@ npm run build
 - `src/lib/search.js`: the BM25 index (tokenizer, synonyms, scoring).
 - `src/lib/store.js`: shared state between the page and the WebGL scene (focus, results, pointer).
 - `src/scene/IndexScene.jsx`: React Three Fiber scene with custom point shaders, the camera rig, the career path and cluster labels.
-- `src/scene/Portrait.jsx`: the halftone particle portrait in About. Its dots come from `public/portrait.bin`, built by `scripts/make_portrait.py` (run it again if you change the photo).
+- `src/scene/Portrait.jsx`: the About portrait. It shows the painted `public/me-illustration.jpg` (lanterns, stars and fireflies animate in a shader); clicking it, or the button, dissolves it to reveal the real photo `public/me-photo.webp` (a crop of `me.jpg` lined up with the painting).
 - `src/App.jsx`: page sections. Any element with `data-focus="<cluster>"` steers the camera while it's in view.
 - `src/index.css`: design tokens (light and dark) and all styles.
 
